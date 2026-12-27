@@ -61,7 +61,7 @@ The free edition of Npcap is what `npcap.exe` here points at. Its
 license **permits redistribution for personal, educational, R&D, and
 non-profit use**. Commercial redistribution as part of a product
 shipped to external customers requires the **Npcap OEM** license
-(paid). For BDCOM internal lab + provisioning use this is fine; if
+(paid). For Nishad Shahriair Roni's own lab + provisioning use this is fine; if
 you ever ship Nishro TFTP to a third party with the bundled Npcap,
 get the OEM SKU first or strip Npcap out and have the operator
 install it manually (the installer's `IsNpcapInstalled` probe will

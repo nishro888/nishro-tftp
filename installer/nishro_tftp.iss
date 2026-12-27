@@ -23,7 +23,7 @@
 
 #define MyAppName        "Nishro TFTP"
 #define MyAppVersion     "2.4.1"
-#define MyAppPublisher   "BDCOM Dhaka R&D Center"
+#define MyAppPublisher   "Nishad Shahriair Roni"
 #define MyAppExeName     "nishro_tftp.exe"
 ; If/when this lands on a public git host, set MyAppURL and re-enable the
 ; AppPublisherURL / AppSupportURL / AppUpdatesURL lines below. A dead link
