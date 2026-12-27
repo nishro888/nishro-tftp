@@ -27,7 +27,6 @@ are driven by the same FastAPI web UI and share a single `config.yaml`.
   (ARP, ICMP, TFTP).
 - **Live web dashboard.** Session list, throughput sparklines, log viewer,
   multi-file upload into the RRQ root, FTP prefix routing (`f::NNN/file`),
-<<<<<<< HEAD
   schema-driven config editor. A two-column layout pins an icon-driven
   vertical side nav on the left with two live-pulse rail groups tucked
   directly beneath it — *System status* (uptime, CPU proc, CPU host,
@@ -38,16 +37,6 @@ are driven by the same FastAPI web UI and share a single `config.yaml`.
   Sessions tables collapse into a card grid below 1100 px so nothing
   ever slides out of view; at <800 px everything stacks in a single
   scrollable column with nav → rail → main ordering.
-=======
-  schema-driven config editor. A three-column layout pins an icon-driven
-  vertical side nav on the left, a five-card hero on top of the dashboard
-  (TFTP engine, Web users today, TFTP devices today, Bytes sent, Bytes
-  received), and two rail groups on the right — *System status* (uptime,
-  CPU proc, CPU host, cache hit) and *Reach today* (active + successful
-  sessions). All of it stays visible across every tab switch. On narrow
-  viewports the right rail tucks under the nav on the left instead of
-  falling to the bottom of the page.
->>>>>>> 28e888cdc8c82e068c0d6cbf0b677dcbd921c6ac
 - **Daily sessions chart.** Per-day totals (completed / failed / bytes
   / unique users) persisted to `daily_sessions.json` and rendered as a
   stacked bar chart on the dashboard, with side-by-side
@@ -70,6 +59,14 @@ are driven by the same FastAPI web UI and share a single `config.yaml`.
   in the main Config form only (one save path — no race), and turning
   it on forces every browser to log in with the shared admin credential.
   Employee-ID → name mapping for friendly session display.
+- **Lockout protection against `auth.json` tampering.** First-run setup
+  plants a marker at `%ProgramData%\Nishro TFTP\install.json` (NTFS-
+  protected against non-admin write). If `auth.json` is later deleted
+  but the marker survives, the server enters **lockout** — the web
+  setup endpoint refuses to seed new credentials over the wire, the
+  dashboard shows recovery instructions, and an operator must run
+  `nishro_tftp.exe --reset-auth` from a console on the host to clear
+  the marker and re-enable first-run setup.
 
 ## Architecture
 
@@ -111,7 +108,9 @@ and startup lifecycle.
 | `c_core/`       | Native C engine (Npcap, raw L2, send-queue batching)     |
 | `tools/`        | One-off developer scripts                                |
 | `docs/`         | Architecture, build, deploy, troubleshooting             |
+| `installer/`    | Inno Setup script + bundled Npcap redistributable        |
 | `build_exe.bat` | One-shot Windows build (C engine + PyInstaller)          |
+| `build_installer.bat` | One-shot end-to-end installer build                |
 
 ## Requirements
 
@@ -142,19 +141,45 @@ In **Admin Config**:
 4. Under **TFTP → Engine**, pick `python` for debuggability or `c` for
    throughput. Switching engines triggers a clean in-place restart.
 
-## Quick start — prebuilt Windows exe
+## Quick start — single-file installer (recommended)
+
+```bat
+build_installer.bat
+```
+
+Produces `installer\Output\NishroTFTP-Setup-X.Y.Z.exe`. That single
+file is everything the operator needs on a clean Windows box:
+
+1. Double-click → UAC prompt → wizard.
+2. Defaults are sane (install to `C:\Program Files\Nishro TFTP`,
+   desktop shortcut, firewall rule on TCP 8011).
+3. **Npcap auto-installs silently** if it isn't already present
+   (with WinPcap API compat enabled — required for raw L2).
+4. Finish page → "Launch Nishro TFTP now" → console + browser.
+
+Listed in **Settings → Apps → Installed apps** as a normal Windows
+program; uninstall preserves user data by default with an opt-in
+"remove all data" prompt at uninstall time.
+
+Build prerequisites (Inno Setup 6, the Npcap redistributable
+positioned at `installer\npcap.exe`) are in
+[installer/README.md](installer/README.md).
+
+## Quick start — portable folder (no installer)
 
 ```bat
 build_exe.bat
 ```
 
-Produces `dist\nishro_tftp\nishro_tftp.exe`. Copy the whole folder to the
-target, install Npcap, then right-click → **Run as administrator**. The
-executable's manifest requests elevation automatically.
+Produces `dist\nishro_tftp\nishro_tftp.exe`. Copy the whole folder to
+the target, install Npcap manually from <https://npcap.com> with
+**WinPcap API-compatible Mode** enabled, then right-click → **Run as
+administrator**. The executable's manifest requests elevation
+automatically.
 
-Full build prerequisites (Npcap SDK, MinGW-w64) are documented in
-[docs/BUILD.md](docs/BUILD.md). Deployment and service install
-instructions are in [docs/DEPLOY.md](docs/DEPLOY.md).
+Full build prerequisites are documented in [docs/BUILD.md](docs/BUILD.md).
+Deployment and service install instructions are in
+[docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Performance
 
@@ -194,7 +219,9 @@ run from source):
 | `tftp_uploads/`        | WRQ destination folder for incoming uploads         |
 
 Delete any of them to reset that subsystem; the server re-creates them
-on next boot.
+on next boot. **Exception:** deleting `auth.json` puts the host into
+**lockout** mode rather than triggering first-run setup again — run
+`nishro_tftp.exe --reset-auth` on the host console to recover.
 
 ## Custom branding
 

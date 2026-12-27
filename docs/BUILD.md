@@ -1,12 +1,17 @@
 # Build guide
 
-Nishro TFTP is Windows-only and has two artifacts:
+Nishro TFTP is Windows-only and ships three layered artifacts:
 
 1. `c_core/bin/nishro_core.exe` -- the native TFTP engine.
-2. `dist/nishro_tftp.exe` -- the PyInstaller one-folder bundle that
+2. `dist/nishro_tftp/` -- the PyInstaller one-folder bundle that
    wraps the web UI, the Python engine, and the C engine binary.
+3. `installer/Output/NishroTFTP-Setup-X.Y.Z.exe` -- the Inno Setup
+   installer that wraps the bundle plus the Npcap redistributable
+   into a single file an operator double-clicks on a clean Windows
+   box.
 
-`build_exe.bat` at the repo root builds both in the right order.
+`build_exe.bat` produces (1) and (2). `build_installer.bat` calls
+`build_exe.bat` first and then runs `iscc` to produce (3).
 
 ## Prerequisites
 
@@ -16,9 +21,14 @@ Nishro TFTP is Windows-only and has two artifacts:
   `C:\Npcap-SDK`; override with `NPCAP_SDK=...` when invoking make.
 - **MinGW-w64 / MSYS2** for `gcc` + `mingw32-make`. Any recent toolchain
   (gcc 13+) works. Tested on MSYS2 gcc 15.2.0.
-- **Npcap runtime** on every machine that will *run* the server
-  (kernel driver, cannot be bundled). Download the installer from
-  npcap.com and install with "WinPcap API-compatible Mode" checked.
+- **Npcap runtime installer** -- only needed to build the Inno Setup
+  bundle. Download `npcap-X.YZ.exe` from npcap.com and save it as
+  `installer\npcap.exe` so `build_installer.bat` can pick it up.
+  (For deployment via the installer, end-users get Npcap auto-installed
+  by the setup; you don't need it pre-installed on every target box.)
+- **Inno Setup 6.x (Unicode build)** -- only needed for the installer
+  step. Get it from <https://jrsoftware.org/isdl.php>. ISCC.exe must
+  be on PATH or at `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`.
 
 Python deps:
 
@@ -27,7 +37,9 @@ python -m pip install -r requirements.txt
 python -m pip install pyinstaller
 ```
 
-## One-shot build
+## One-shot builds
+
+Bundle only (PyInstaller folder, ready for manual / portable deploy):
 
 ```bat
 build_exe.bat
@@ -36,6 +48,20 @@ build_exe.bat
 Produces:
 - `c_core\bin\nishro_core.exe`
 - `dist\nishro_tftp\nishro_tftp.exe` (+ support files)
+
+End-to-end installer (Bundle + Npcap redistributable + Inno Setup):
+
+```bat
+build_installer.bat
+```
+
+Produces additionally:
+- `installer\Output\NishroTFTP-Setup-X.Y.Z.exe`
+
+The installer is the artifact you ship to operators. Copy it to a
+clean Windows box, double-click, walk through the wizard. Npcap is
+auto-installed silently if missing. See `installer\README.md` for
+prerequisites and licensing notes (Npcap free vs OEM).
 
 ## Step-by-step (developer loop)
 

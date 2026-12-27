@@ -26,6 +26,12 @@ hidden += collect_submodules("uvicorn.lifespan")
 hidden += collect_submodules("websockets")
 hidden += collect_submodules("aioftp")
 hidden += collect_submodules("aiofiles")
+# python-multipart: imported dynamically by starlette/fastapi at request time
+# for any form-data or file-upload endpoint (e.g. the login form). Without
+# these hidden imports the frozen exe throws at first form POST:
+#   "Form data requires 'python-multipart' to be installed."
+hidden += collect_submodules("multipart")
+hidden += ["multipart", "python_multipart"]
 hidden += [
     "email.mime.multipart",
     "email.mime.text",
@@ -61,6 +67,7 @@ for _pkg in (
     "sniffio",
     "click",
     "h11",
+    "python-multipart",
 ):
     try:
         datas += copy_metadata(_pkg)

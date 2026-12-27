@@ -7,6 +7,11 @@ uvicorn>=0.24.0
 websockets>=12.0
 pyyaml>=6.0
 psutil>=5.9.0
+# FastAPI needs this to accept form-encoded requests (login form,
+# file uploads posted via HTML forms). Without it, uvicorn crashes
+# on the first form-data route the app tries to register/serve with:
+#   "Form data requires 'python-multipart' to be installed."
+python-multipart>=0.0.6
 
 # Optional (for tools/resize_logo.py)
 Pillow>=10.0.0
