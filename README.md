@@ -1,6 +1,6 @@
 # Nishro TFTP
 
-**VLAN-aware TFTP server with a dual Python/C engine — BDCOM Dhaka R&D Center**
+**VLAN-aware TFTP server with a dual Python/C engine — Nishad Shahriair Roni**
 
 A high-performance, raw Layer-2 TFTP server for Windows. Ships a Scapy/Npcap
 Python engine for debuggability and a native C/Npcap engine using
