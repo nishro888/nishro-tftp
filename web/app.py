@@ -693,42 +693,90 @@ def create_app(state: AppState) -> FastAPI:
             items = [i for i in items if i["level"] == level.upper()]
         return items[-limit:]
 
-    @app.get("/api/nics")
-    async def api_nics() -> list[dict]:
-        """Enumerate adapters Npcap can actually open.
+    # Friendly-name prefixes Windows auto-assigns to virtual / unmanaged
+    # adapters. These are stable across Windows 10/11 versions and locale.
+    _NIC_SKIP_FRIENDLY_PREFIXES = (
+        "Local Area Connection*",   # Wi-Fi Direct virtual adapter slots
+        "Loopback",
+        "Teredo",
+        "6to4",
+        "IP-HTTPS",
+    )
+    # Description substrings (from the Npcap/IFDESC string) that flag
+    # an adapter as a virtual / tunnel / filter device the operator
+    # almost never wants to expose to TFTP clients.
+    _NIC_SKIP_DESC_KEYWORDS = (
+        "Loopback",
+        "Pseudo-",
+        "Wi-Fi Direct Virtual",
+        "Kernel Debug",
+        "WAN Miniport",
+        "IP-HTTPS",
+        "Teredo",
+        "6to4",
+    )
 
-        Source of truth is ``scapy.arch.windows.get_windows_if_list()``
-        -- every entry there is a real ``\\Device\\NPF_{GUID}`` that
-        ``pcap_open_live`` / ``conf.L2socket`` will accept. We then use
-        ``psutil`` to annotate each entry (by MAC) with the connection
-        name Windows Settings shows (Ethernet / Wi-Fi / ...), the link
-        state, and the link speed. This direction avoids the MAC-
-        collision hazard of iterating psutil first: two adapters with
-        the same MAC (virtual switches, NIC teams, TAPs) would have
-        produced ambiguous NPF mappings.
+    @app.get("/api/nics")
+    async def api_nics(include_all: int = 0) -> list[dict]:
+        """Enumerate adapters that appear in Windows' Network
+        Connections panel **and** Npcap can address.
+
+        The dropdown is driven by the registry-backed list under
+        ``HKLM\\...\\Network\\{4d36e972-...}\\<GUID>\\Connection`` --
+        the same set Windows Settings displays. We intersect that
+        with ``scapy.arch.windows.get_windows_if_list()`` (the GUIDs
+        Npcap can actually open) and join with ``psutil`` (by friendly
+        name) for link state / speed / MTU / IPs. Final layer of
+        filtering removes well-known virtual / tunnel pseudo-adapter
+        patterns by friendly-name prefix and description keyword.
+
+        This replaces the old MAC-keyed join, which produced duplicate
+        rows whenever two NPF entries shared a MAC -- e.g. NIC teams,
+        Hyper-V vSwitches, USB tethering, Wi-Fi Direct virtual
+        adapters that mirror the physical Wi-Fi NIC.
+
+        Pass ``?include_all=1`` to bypass the friendly-name /
+        description denylist (useful for debugging when the dropdown
+        seems to be hiding an adapter the operator wants).
         """
+        from core.win_adapters import settings_adapters
         try:
             from scapy.arch.windows import get_windows_if_list
         except Exception as e:  # noqa: BLE001
             return [{"error": f"scapy unavailable: {e}"}]
 
-        # MAC -> (friendly_name, isup, speed_mbps, mtu)
-        psu_by_mac: dict[str, tuple[str, bool, int, int]] = {}
+        # GUID-lower -> {npf, mac, ips, description, win_index} from Npcap.
+        # Match key is lowercased + unbraced for robust comparison; the
+        # NPF path keeps Npcap's original casing so it matches whatever
+        # is already in the user's config.yaml.
+        npcap_by_guid: dict[str, dict] = {}
+        try:
+            for nic in get_windows_if_list():
+                raw_guid = nic.get("guid", "") or ""
+                key = raw_guid.strip("{}").lower()
+                if not key:
+                    continue
+                npcap_by_guid[key] = {
+                    "npf": f"\\Device\\NPF_{raw_guid}",
+                    "raw_guid": raw_guid,
+                    "mac": (nic.get("mac", "") or "").lower().replace("-", ":"),
+                    "ips": nic.get("ips", []) or [],
+                    "description": nic.get("description", "") or "",
+                    "scapy_name": nic.get("name", "") or "",
+                    "win_index": int(nic.get("win_index", 0) or 0),
+                }
+        except Exception as e:  # noqa: BLE001
+            log.exception("npcap enumeration failed")
+            return [{"error": str(e)}]
+
+        # FriendlyName -> (isup, speed_mbps, mtu) from psutil. psutil
+        # keys its dicts by Windows friendly name on Win32, which is
+        # exactly what we get from the registry's Connection.Name.
+        psu_by_name: dict[str, tuple[bool, int, int]] = {}
         try:
             stats = psutil.net_if_stats()
-            for fname, alist in psutil.net_if_addrs().items():
-                mac = ""
-                for a in alist:
-                    if getattr(a, "family", None) == psutil.AF_LINK:
-                        raw = (a.address or "").lower().replace("-", ":")
-                        if raw:
-                            mac = raw
-                            break
-                if not mac:
-                    continue
-                st = stats.get(fname)
-                psu_by_mac[mac] = (
-                    fname,
+            for fname, st in stats.items():
+                psu_by_name[fname] = (
                     bool(getattr(st, "isup", False)),
                     int(getattr(st, "speed", 0) or 0),
                     int(getattr(st, "mtu", 0) or 0),
@@ -737,39 +785,39 @@ def create_app(state: AppState) -> FastAPI:
             log.exception("psutil enrichment failed")
 
         out: list[dict] = []
-        try:
-            for nic in get_windows_if_list():
-                guid = nic.get("guid", "") or ""
-                if not guid:
-                    # No GUID -> pcap can't open it. Skip.
+        for ad in settings_adapters():
+            guid = ad["guid"]
+            npc = npcap_by_guid.get(guid)
+            if not npc:
+                # Settings shows it but Npcap doesn't have a handle for
+                # it (driver not bound, or filtered out by Npcap). It
+                # would fail at pcap_open time, so don't offer it.
+                continue
+            friendly = ad["friendly_name"]
+            desc = npc["description"]
+            if not include_all:
+                if any(friendly.startswith(p) for p in _NIC_SKIP_FRIENDLY_PREFIXES):
                     continue
-                npf = f"\\Device\\NPF_{guid}"
-                mac = (nic.get("mac", "") or "").lower().replace("-", ":")
-                desc = nic.get("description", "") or ""
-                scapy_name = nic.get("name", "") or ""
-                friendly, isup, speed, mtu = psu_by_mac.get(mac, ("", False, 0, 0))
-                # Drop obvious loopback / tunnel pseudo-interfaces.
-                low_desc = desc.lower()
-                if "loopback" in low_desc or "pseudo-" in low_desc:
+                if any(kw in desc for kw in _NIC_SKIP_DESC_KEYWORDS):
                     continue
-                out.append({
-                    "npf": npf,
-                    "guid": guid,
-                    "name": scapy_name,                 # scapy alias (Npcap internal)
-                    "friendly_name": friendly or desc or scapy_name,
-                    "description": desc,
-                    "mac": mac,
-                    "ips": nic.get("ips", []) or [],
-                    "isup": isup,
-                    "speed_mbps": speed,
-                    "mtu": mtu,
-                    "has_npcap": True,
-                    "win_index": int(nic.get("win_index", 0) or 0),
-                })
-        except Exception as e:  # noqa: BLE001
-            log.exception("nic enumeration failed")
-            return [{"error": str(e)}]
-        # Up / has-IP adapters first; keep Windows' own ordering beyond that.
+            isup, speed, mtu = psu_by_name.get(friendly, (False, 0, 0))
+            out.append({
+                "npf": npc["npf"],
+                "guid": npc["raw_guid"] or ad["guid_braced"],
+                "name": npc["scapy_name"],          # Npcap alias (debug only)
+                "friendly_name": friendly,          # Windows-Settings name
+                "description": npc["description"],
+                "mac": npc["mac"],
+                "ips": npc["ips"],
+                "isup": isup,
+                "speed_mbps": speed,
+                "mtu": mtu,
+                "has_npcap": True,
+                "win_index": npc["win_index"],
+                "media_subtype": ad["media_subtype"],
+            })
+        # Up / has-IP adapters first; keep Windows' registry order
+        # (which mirrors ncpa.cpl) beyond that.
         out.sort(key=lambda n: (not n["isup"], not n["ips"], n["win_index"]))
         return out
 
@@ -871,6 +919,7 @@ def create_app(state: AppState) -> FastAPI:
             "visible_tabs": tabs,
             "auth_required": _auth_required(),
             "has_password": bool(state.auth and state.auth.has_password()),
+            "locked_out": bool(state.auth and state.auth.is_locked_out()),
             "daily_chart_colors": _clean_chart_colors(
                 state.config.get("web", "daily_chart_colors", default=None)
             ),
@@ -930,23 +979,50 @@ def create_app(state: AppState) -> FastAPI:
     @app.get("/api/auth/status")
     async def api_auth_status(request: FastAPIRequest) -> dict:
         has_pw = bool(state.auth and state.auth.has_password())
+        locked_out = bool(state.auth and state.auth.is_locked_out())
         if not _auth_required():
-            return {"authenticated": True, "required": False, "has_password": has_pw}
+            return {
+                "authenticated": True,
+                "required": False,
+                "has_password": has_pw,
+                "locked_out": locked_out,
+            }
         if not state.auth:
-            return {"authenticated": True, "required": False, "has_password": False}
+            return {
+                "authenticated": True,
+                "required": False,
+                "has_password": False,
+                "locked_out": False,
+            }
         return {
             "authenticated": state.auth.check_token(_get_token(request)),
             "required": True,
             "has_password": has_pw,
+            "locked_out": locked_out,
         }
 
     @app.post("/api/auth/setup")
     async def api_auth_setup(payload: dict) -> Response:
         """First-run credential setup. Only works while no credentials
-        exist on disk; refuses otherwise so an attacker can't reset an
-        existing admin through this endpoint."""
+        exist on disk AND the host is not in lockout mode (seed marker
+        present but ``auth.json`` missing). Refuses otherwise so an
+        attacker who deletes ``auth.json`` from the install dir cannot
+        re-seed credentials over the wire."""
         if not state.auth:
             return JSONResponse({"ok": False, "error": "auth not configured"}, status_code=500)
+        if state.auth.is_locked_out():
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "locked_out": True,
+                    "error": (
+                        "auth state is locked out -- the install seed marker is "
+                        "present but auth.json is missing. Run "
+                        "'nishro_tftp.exe --reset-auth' on the host to recover."
+                    ),
+                },
+                status_code=423,
+            )
         if state.auth.has_password():
             return JSONResponse({"ok": False, "error": "credentials already set"}, status_code=409)
         username = (payload.get("username") or "").strip()

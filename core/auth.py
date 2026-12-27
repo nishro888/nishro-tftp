@@ -4,11 +4,16 @@ Stores credentials in ``auth.json`` next to ``config.yaml``. The file
 contains a JSON object with ``username``, ``salt`` (hex), ``hash`` (hex),
 and ``iterations``.
 
-First-run state: no ``auth.json`` exists, so ``has_password()`` returns
-False. When ``web.require_auth`` is flipped on, the next attempt to
-enter Admin mode triggers the browser's setup prompt; the user picks
-a fresh username + password and the file is created via
-``setup_initial``. No seeded default credentials ship anymore.
+First-run state: no ``auth.json`` exists AND no install seed marker
+exists, so ``has_password()`` returns False and the UI lets the admin
+go through ``setup_initial``. The seed marker is written next to
+``auth.json``'s creation in ``%ProgramData%\\Nishro TFTP\\install.json``
+(NTFS-protected against non-admin write). If ``auth.json`` is later
+deleted but the seed marker survives, ``setup_initial`` refuses --
+the system enters **lockout** and recovery requires running
+``nishro_tftp.exe --reset-auth`` on the host. This stops the
+"delete auth.json and walk in" attack against an install where the
+attacker cannot write to ``ProgramData``.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ import logging
 import os
 import secrets
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
 log = logging.getLogger("nishro.auth")
@@ -28,6 +34,64 @@ SALT_BYTES = 32
 TOKEN_BYTES = 32
 # Token validity in seconds (10 minutes idle timeout).
 TOKEN_TTL = 10 * 60
+
+# Persistent "auth has ever been seeded on this host" marker. Lives
+# OUTSIDE the install directory so deleting auth.json from there does
+# not let an attacker re-run first-run setup. ProgramData is the
+# Windows-canonical machine-wide app data root: Authenticated Users
+# get read+execute; only Administrators / SYSTEM can write or delete.
+SEED_DIR_NAME = "Nishro TFTP"
+SEED_FILE_NAME = "install.json"
+
+
+def _seed_dir() -> Path:
+    base = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+    return Path(base) / SEED_DIR_NAME
+
+
+def _seed_path() -> Path:
+    return _seed_dir() / SEED_FILE_NAME
+
+
+def _read_seed() -> dict | None:
+    p = _seed_path()
+    if not p.exists():
+        return None
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001
+        log.exception("could not read seed marker at %s", p)
+        return None
+
+
+def _write_seed(data: dict) -> bool:
+    p = _seed_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+        os.replace(tmp, p)
+        log.info("wrote auth seed marker at %s", p)
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("could not write seed marker at %s", p)
+        return False
+
+
+def _clear_seed() -> bool:
+    p = _seed_path()
+    try:
+        if p.exists():
+            p.unlink()
+            log.info("cleared auth seed marker at %s", p)
+        return True
+    except Exception:  # noqa: BLE001
+        log.exception("could not clear seed marker at %s", p)
+        return False
+
 
 def _hash_password(password: str, salt: bytes) -> bytes:
     return hashlib.pbkdf2_hmac(HASH_ALGO, password.encode("utf-8"), salt, ITERATIONS)
@@ -51,8 +115,44 @@ class AuthStore:
     def _ensure_file(self) -> None:
         if self.path.exists():
             log.info("auth store loaded from %s", self.path)
+            # Upgrade path: an auth.json from before the seed marker was
+            # added has credentials but no marker. Plant one now so the
+            # lockout invariant ("delete auth.json -> system locks out")
+            # takes effect immediately on this install.
+            if not self.is_seeded():
+                try:
+                    creds = self._load()
+                    user = creds.get("username", "") or ""
+                except Exception:  # noqa: BLE001
+                    user = ""
+                _write_seed({
+                    "seeded_at": datetime.now(timezone.utc).isoformat(),
+                    "username": user,
+                    "upgraded_from_unseeded": True,
+                })
+            return
+        if self.is_seeded():
+            log.warning(
+                "no auth.json found but install seed marker is present at %s "
+                "- LOCKOUT mode (run nishro_tftp.exe --reset-auth on the host to recover)",
+                _seed_path(),
+            )
             return
         log.info("no auth.json found - first-run (admin must set credentials via setup prompt)")
+
+    def is_seeded(self) -> bool:
+        """True when this host has previously completed first-run setup,
+        as recorded by the marker in ``%ProgramData%\\Nishro TFTP\\``."""
+        seed = _read_seed()
+        return bool(seed and seed.get("seeded_at"))
+
+    def is_locked_out(self) -> bool:
+        """Marker says auth was set up but ``auth.json`` is missing.
+
+        Either the file was deleted manually or the install dir is on a
+        replaced volume. Recovery requires the local ``--reset-auth``
+        CLI flag; the web setup endpoint refuses while in this state."""
+        return self.is_seeded() and not self.path.exists()
 
     def has_password(self) -> bool:
         """True when a credential record exists on disk."""
@@ -65,14 +165,44 @@ class AuthStore:
         return bool(creds.get("username")) and bool(creds.get("hash")) and bool(creds.get("salt"))
 
     def setup_initial(self, username: str, password: str) -> bool:
-        """Create the first credential record. Refuses if one already exists."""
+        """Create the first credential record. Refuses if one already
+        exists or if the host is in lockout mode (seed marker present
+        but ``auth.json`` missing)."""
+        if self.is_locked_out():
+            log.warning(
+                "setup_initial refused: lockout mode (seed marker present, auth.json missing). "
+                "Run --reset-auth on the host to clear."
+            )
+            return False
         if self.has_password():
             return False
         if not username or not password:
             return False
         self._save_creds(username, password)
+        # Plant the seed marker AFTER credentials are on disk so a
+        # crash between the two leaves us reseedable rather than
+        # locked out with no credentials.
+        if not _write_seed({
+            "seeded_at": datetime.now(timezone.utc).isoformat(),
+            "username": username,
+        }):
+            # Roll back so the system stays consistent (no creds + no
+            # marker = first-run, which is what the operator expects).
+            try:
+                self.path.unlink()
+            except OSError:
+                log.exception("rollback delete of %s failed after seed write error", self.path)
+            log.error("setup_initial failed: could not write seed marker; rolled back auth.json")
+            return False
         log.info("initial admin credentials created (user=%s)", username)
         return True
+
+    @staticmethod
+    def reset_seed_marker() -> bool:
+        """Clear the install seed marker. Used by the ``--reset-auth``
+        CLI to recover from lockout. Returns True on success (or if the
+        marker did not exist)."""
+        return _clear_seed()
 
     def _save_creds(self, username: str, password: str) -> None:
         salt = secrets.token_bytes(SALT_BYTES)

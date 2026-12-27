@@ -496,6 +496,14 @@ class Nishro:
             log_level="info",
             lifespan="off",
             access_log=False,
+            # Do NOT install uvicorn's default LOGGING_CONFIG. It calls
+            # dictConfig() which wipes the root logger's handlers and
+            # DISABLES existing loggers. That's why any bind/serve error
+            # after this line vanishes from logs\nishro_tftp.log and the
+            # process just seems to die silently. Passing log_config=None
+            # keeps nishro's file + memory-ring + console handlers intact
+            # and lets uvicorn's log records propagate to them normally.
+            log_config=None,
         )
         server = uvicorn.Server(ucfg)
         # Uvicorn's default signal handlers use loop.add_signal_handler,
@@ -505,7 +513,24 @@ class Nishro:
         # handler in main(), so the uvicorn handlers aren't needed.
         server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
-        log.info("starting web UI on http://%s:%d", host, port)
+        # If we're binding the wildcard 0.0.0.0 (or ::), the log line
+        # "http://0.0.0.0:8011" is a bind-address diagnostic, NOT a URL
+        # you can click. Print explicit reachable URLs so users don't
+        # try to browse to 0.0.0.0 and see a blank page.
+        if host in ("0.0.0.0", "::", ""):
+            urls = [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
+            try:
+                import socket as _sk
+                lan_ip = _sk.gethostbyname(_sk.gethostname())
+                if lan_ip and not lan_ip.startswith("127."):
+                    urls.append(f"http://{lan_ip}:{port}  (from other machines on your LAN)")
+            except Exception:
+                pass
+            log.info("starting web UI (binding %s:%d) — open in browser:", host, port)
+            for u in urls:
+                log.info("   %s", u)
+        else:
+            log.info("starting web UI on http://%s:%d", host, port)
 
         if self.engine_mode == "c":
             # No Python dispatch loop in C mode -- substitute a task that
@@ -583,11 +608,70 @@ class Nishro:
     async def _run_web(self, server: "uvicorn.Server") -> None:
         """Run uvicorn and make sure any startup error is visible in
         the log rather than swallowed by the enclosing ``gather``."""
+        log.info("uvicorn.serve() entering")
         try:
             await server.serve()
+            log.info("uvicorn.serve() returned (server.started=%s)", server.started)
+        except SystemExit as se:
+            # Uvicorn raises SystemExit(1) when bind fails — we must not
+            # let that just exit the whole exe silently. Log clearly.
+            log.error("web UI aborted (SystemExit %s). Check host/port %s:%s is free "
+                      "and not blocked by firewall.", se.code, server.config.host, server.config.port)
         except Exception:  # noqa: BLE001
             log.exception("web UI crashed")
             raise
+
+
+def _reset_auth(config_path: str) -> None:
+    """Interactive reset of the admin credential state.
+
+    Clears the install seed marker and (if present) the credential
+    file next to the config so the next start goes through first-run
+    setup. This is the recovery path out of LOCKOUT mode -- the
+    state where an attacker (or operator) deleted ``auth.json`` from
+    the install dir but the seed marker in ``%ProgramData%`` survives.
+    """
+    if not _is_admin():
+        print(
+            "ERROR: --reset-auth must run as Administrator (the seed marker "
+            "lives under %ProgramData% and is ACL'd against non-admin write).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print()
+    print("This will clear the admin credentials on THIS host.")
+    print("After running, the next start treats this install as a fresh")
+    print("first-run -- the next admin to enter Admin mode is prompted to")
+    print("create new credentials. It does NOT log out a currently-running")
+    print("server (its in-memory tokens persist until restart).")
+    print()
+    try:
+        confirm = input("Type 'reset' to confirm: ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        print("aborted")
+        return
+    if confirm != "reset":
+        print("aborted")
+        return
+
+    auth_path = os.path.abspath(
+        os.path.join(os.path.dirname(os.path.abspath(config_path)), "auth.json")
+    )
+    try:
+        if os.path.exists(auth_path):
+            os.unlink(auth_path)
+            print(f"removed {auth_path}")
+        else:
+            print(f"(no auth.json at {auth_path}; nothing to remove there)")
+    except OSError as exc:
+        print(f"WARN: could not remove auth.json: {exc}", file=sys.stderr)
+
+    if AuthStore.reset_seed_marker():
+        print("seed marker cleared; next start will go through first-run setup")
+    else:
+        print("WARN: could not clear seed marker (see log)", file=sys.stderr)
+        sys.exit(1)
 
 
 def main() -> None:
@@ -603,6 +687,17 @@ def main() -> None:
         action="store_true",
         help="list network adapters and exit",
     )
+    parser.add_argument(
+        "--reset-auth",
+        action="store_true",
+        help=(
+            "clear admin credentials and the install seed marker so the next run "
+            "treats this host as a fresh install. Removes auth.json next to the "
+            "config and the marker in %ProgramData%\\Nishro TFTP\\install.json. "
+            "Requires interactive confirmation on the local console -- there is "
+            "no remote path to this flag."
+        ),
+    )
     args = parser.parse_args()
 
     if sys.platform != "win32":
@@ -614,6 +709,10 @@ def main() -> None:
             _interactive_nic_select(None)
         except KeyboardInterrupt:
             print()
+        return
+
+    if args.reset_auth:
+        _reset_auth(args.config)
         return
 
     if not _is_admin():
@@ -684,5 +783,77 @@ async def _amain(cfg: Config) -> None:
         await asyncio.sleep(RESTART_GRACE_SECONDS)
 
 
+def _hold_console_on_exit(exc_info: str | None = None) -> None:
+    """Keep the console window open on any crash of the frozen exe.
+
+    Symptom this fixes: user double-clicks nishro_tftp.exe, a black console
+    flashes for a moment with an error line, Windows closes the window before
+    it can be read. The user never sees WHY it died.
+
+    Design: from a frozen build we ALWAYS pause on an abnormal exit unless the
+    launcher explicitly opts out (`NISHRO_NO_PAUSE=1`) — false-positive pauses
+    (extra keypress in a legit CLI invocation) cost nothing; false-negative
+    means the user never sees the crash. We pick the safer default.
+
+    Also dumps the whole error to logs\\startup_crash.log so it survives the
+    console closing (network drive, kiosk mode, etc. where waiting for a keypress
+    isn't possible).
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    if os.environ.get("NISHRO_NO_PAUSE") == "1":
+        return
+
+    banner = (
+        "\n" + "=" * 62 +
+        "\n  Nishro TFTP failed to start. Details above.\n" +
+        ("\n" + exc_info if exc_info else "") +
+        "=" * 62
+    )
+
+    # 1) Always persist the tail to a file the user can open even if the
+    #    window closes before they can read it.
+    try:
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        crash_dir = os.path.join(exe_dir, "logs")
+        os.makedirs(crash_dir, exist_ok=True)
+        with open(os.path.join(crash_dir, "startup_crash.log"), "a", encoding="utf-8") as fh:
+            import datetime as _dt
+            fh.write("\n\n" + "-" * 60 + "\n")
+            fh.write(f"[{_dt.datetime.now():%Y-%m-%d %H:%M:%S}] startup exit\n")
+            fh.write(banner + "\n")
+    except Exception:
+        pass
+
+    # 2) Try to pause. Any I/O method that works is fine.
+    try:
+        sys.stderr.write(banner + "\n")
+        sys.stderr.write("\n[press Enter to close this window]\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+    for reader in (
+        lambda: input(),
+        # If stdin is closed but console exists, read a key via msvcrt
+        lambda: __import__("msvcrt").getch(),
+        # Fallback: block 20 s so the user can at least read the text
+        lambda: __import__("time").sleep(20),
+    ):
+        try:
+            reader()
+            return
+        except Exception:
+            continue
+
+
 if __name__ == "__main__":
-    main()
+    import traceback as _tb
+    try:
+        main()
+    except SystemExit as _se:
+        if _se.code not in (0, None):
+            _hold_console_on_exit()
+        raise
+    except BaseException:
+        _hold_console_on_exit(_tb.format_exc())
+        raise

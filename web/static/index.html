@@ -29,7 +29,7 @@
   <div class="brand">
     <img src="/static/img/logo@2x.png" alt="Nishro" class="brand-logo" onerror="this.style.display='none'">
     <h1>NISHRO TFTP</h1>
-    <span class="sub">VLAN-aware TFTP server &mdash; BDCOM Dhaka R&amp;D Center</span>
+    <span class="sub">VLAN-aware TFTP server &mdash; Nishad Shahriair Roni</span>
   </div>
   <div class="header-right">
     <button class="btn sec" id="authChangePassword" style="display:none;font-size:11px;padding:5px 10px;">Change password</button>
@@ -380,6 +380,35 @@
       <div class="row">
         <button class="btn" id="setupSubmit">Create admin</button>
         <button class="btn sec" id="setupCancel">Cancel</button>
+      </div>
+    </div>
+
+    <!-- Lockout section (shown when the install seed marker exists but
+         auth.json is missing -- e.g. someone deleted the credentials
+         file). The web setup endpoint refuses in this state; recovery
+         requires running the CLI on the host. -->
+    <div id="lockoutSection" style="display:none;">
+      <p style="color:var(--danger-accent);font-size:13px;margin:4px 0 8px;font-weight:600;">
+        Auth state is locked out.
+      </p>
+      <p style="color:var(--muted);font-size:13px;margin:0 0 10px;">
+        This host has previously completed first-run setup, but
+        <code>auth.json</code> is missing from the install directory.
+        The web setup endpoint refuses to seed new credentials over
+        the wire to prevent a remote attacker from re-seeding
+        admin access by deleting the file.
+      </p>
+      <p style="color:var(--muted);font-size:13px;margin:0 0 10px;">
+        Recover from a console on the host:
+      </p>
+      <pre style="background:var(--panel-alt);padding:8px 10px;border-radius:6px;font-size:12px;margin:0 0 12px;">nishro_tftp.exe --reset-auth</pre>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 12px;">
+        It will prompt for confirmation, clear the seed marker
+        under <code>%ProgramData%\Nishro TFTP\</code>, then exit.
+        Restart the server and the next admin can set fresh credentials.
+      </p>
+      <div class="row">
+        <button class="btn sec" id="lockoutClose">Close</button>
       </div>
     </div>
 

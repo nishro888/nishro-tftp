@@ -11,16 +11,45 @@ REM   - Npcap SDK at C:\Npcap-SDK (override with NPCAP_SDK=...)
 setlocal
 cd /d "%~dp0"
 
-REM Use the same Python that has the project deps installed.
-REM (PyInstaller must run under the interpreter where yaml/scapy/etc live,
-REM otherwise it can't find them during analysis.)
-set PY="C:\Program Files\Python313\python.exe"
-if not exist %PY% set PY=python
+REM ---- Locate a Python that has the project deps installed ----
+REM Search order (first match wins):
+REM   1. Project venv     ..\.venv\Scripts\python.exe    (recommended)
+REM   2. Legacy hardcoded C:\Program Files\Python313     (kept for continuity)
+REM   3. py launcher      py -3      (any 3.x)
+REM   4. python on PATH
+REM
+REM If NONE of them has the required imports, we bail with a clear message
+REM (and instructions) instead of silently building a broken exe.
+set PY=
+if exist "..\.venv\Scripts\python.exe" (
+    set PY="..\.venv\Scripts\python.exe"
+    goto :got_py
+)
+if exist "C:\Program Files\Python313\python.exe" (
+    set PY="C:\Program Files\Python313\python.exe"
+    goto :got_py
+)
+where py >nul 2>nul
+if %errorlevel% == 0 (
+    set PY=py -3
+    goto :got_py
+)
+where python >nul 2>nul
+if %errorlevel% == 0 (
+    set PY=python
+    goto :got_py
+)
+echo ERROR: no Python interpreter found. Install Python 3.11 or later.
+goto :err
 
+:got_py
+echo Using Python: %PY%
 %PY% -c "import yaml, scapy, fastapi, aioftp, psutil" 2>nul
 if errorlevel 1 (
-    echo ERROR: project dependencies not installed in %PY%
-    echo Run:  %PY% -m pip install -r requirements.txt
+    echo ERROR: project dependencies not installed under %PY%
+    echo Run one of:
+    echo    %PY% -m pip install -r requirements.txt
+    echo    ..\.venv\Scripts\python.exe -m pip install -r requirements.txt
     goto :err
 )
 

@@ -3,6 +3,71 @@
 All notable changes to Nishro TFTP are tracked here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.4.1] - 2026-05-26
+
+### Added
+- **One-file Windows installer.** New `installer\nishro_tftp.iss`
+  (Inno Setup 6) plus `build_installer.bat` produce
+  `NishroTFTP-Setup-X.Y.Z.exe` -- a single setup the operator
+  double-clicks on a clean Windows 10 / 11 / Server 2019+ box.
+  Per-machine install under `C:\Program Files\Nishro TFTP\`,
+  Start Menu folder, optional Desktop shortcut, listed in
+  **Settings -> Apps -> Installed apps**, registered uninstaller.
+  Bundles Npcap 1.88 (free edition, current as of 2026-05-26) and
+  runs it silently on first install when Npcap is missing (WinPcap
+  API compat forced on, loopback capture enabled). Adds a Windows
+  Firewall inbound rule for the admin web UI on TCP 8011 so the
+  dashboard is reachable from other LAN hosts. Uninstall preserves
+  user data (config, credentials, logs, daily stats) by default and
+  prompts for an explicit "remove all data" wipe -- the seed
+  marker in `%ProgramData%\Nishro TFTP\` is also cleared on a full
+  wipe so a future reinstall doesn't go straight to lockout.
+  Documented in `installer\README.md` (build prereqs + Npcap
+  redistribution licensing).
+- **Auth lockout against the "delete auth.json and reseed" attack.**
+  Before, anyone with write access to the install directory could
+  remove `auth.json` and the next browser to enter Admin mode was
+  prompted to seed a fresh password. The first-run signal is now
+  decoupled from the file's existence: `setup_initial()` plants a
+  marker at `%ProgramData%\Nishro TFTP\install.json` (NTFS-protected
+  against non-admin write) on success. If the marker is present but
+  `auth.json` is missing the host enters **lockout**: the web setup
+  endpoint refuses with HTTP 423 and the dashboard shows a recovery
+  panel pointing the operator at the new `--reset-auth` CLI. Existing
+  installs that already have an `auth.json` get the marker planted
+  on first load of this build, so the protection applies to upgrades
+  immediately.
+- **`nishro_tftp.exe --reset-auth` console recovery flag.** Local-only
+  path out of lockout: prompts on the host console, removes
+  `auth.json` and the seed marker, then exits. There is deliberately
+  no remote endpoint that does this -- a remote attacker who could
+  trigger it would have defeated the lockout.
+- **`?include_all=1` query on `/api/nics`** to bypass the new
+  friendly-name / description denylist when an operator needs to
+  see hidden adapters for diagnostics.
+
+### Changed
+- **NIC dropdown driven by Windows Network Connections registry.**
+  The Admin Config adapter list now starts from the canonical
+  `HKLM\...\Network\{4d36e972-...}\<GUID>\Connection` view (same set
+  Windows Settings shows), intersects with Npcap to keep only
+  openable adapters, joins with `psutil` by friendly name for link
+  state / speed / MTU / IPs, and drops well-known virtual / tunnel
+  patterns (Wi-Fi Direct virtual adapters, WAN miniports, 6to4 /
+  Teredo / IP-HTTPS, kernel-debug pseudo-devices, "Local Area
+  Connection*" auto-named slots). On a typical laptop this trims
+  the dropdown from 40+ rows to 3-5 -- the same list `ncpa.cpl`
+  shows. Old MAC-based join is gone, which removes duplicate rows
+  caused by NIC teaming, Hyper-V vSwitches, and USB tethering.
+- New `core/win_adapters.py` module owns the registry walk so the C
+  engine and the Linux port can reuse the same canonical view via
+  IPC later.
+
+### Fixed
+- Wi-Fi adapter showing up multiple times in Admin Config (once for
+  the physical NIC, once per Wi-Fi Direct virtual instance, and
+  again for each Npcap filter-driver shim that mirrored its MAC).
+
 ## [2.4.0] - 2026-04-19
 
 ### Added
@@ -34,7 +99,6 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   `start_wrq()` in `c_core/session.c` now seed `s->blksize`,
   `s->windowsize`, and `s->timeout_sec` up front, overwritten later
   by `negotiate()` on the happy path.
-<<<<<<< HEAD
 - **Rail unified on the left column at every breakpoint.** Previously
   the "System status" / "Reach today" rail lived on the right margin at
   wide viewports and only shifted left on mid-viewports. It now sits
@@ -48,14 +112,6 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   a bordered card with data-label pills driven by `::before` pseudo
   elements, File and Progress cells span full width, and active rows
   get an accent left border so they stand out in the history stream.
-=======
-- **Responsive rail placement.** On mid viewports (800–1099 px) the
-  side rail used to drop to the bottom of the page under `<main>`.
-  It now tucks into column 1 directly under the side nav, with
-  `<main>` spanning both grid rows on the right. Narrow viewports
-  (<800 px) reorder to nav → rail → main so the rail never falls off
-  the bottom.
->>>>>>> 28e888cdc8c82e068c0d6cbf0b677dcbd921c6ac
 - **File browser typography.** Row content bumped from 11 px → 13 px,
   icons 14 → 16, breadcrumbs 11 → 13. Readable without zooming.
 - **Single auth-toggle path.** `require_auth` is now owned exclusively

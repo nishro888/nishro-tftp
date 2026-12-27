@@ -22,6 +22,7 @@
   let authenticated      = false;
   let authRequired       = false;
   let hasPassword        = false;
+  let lockedOut          = false;
   // Central server-side setting. Seeded from /api/ui_settings on init
   // and refreshed by WS ticks whenever the admin saves a new setting.
   let viewTabs      = ALL_VIEW_TABS.slice();
@@ -76,6 +77,7 @@
     }
     if (typeof ui.auth_required === "boolean") authRequired = ui.auth_required;
     if (typeof ui.has_password === "boolean")  hasPassword  = ui.has_password;
+    if (typeof ui.locked_out === "boolean")    lockedOut    = ui.locked_out;
     if (document.body.dataset.mode === "admin") renderViewTabsPanel();
   }
 
@@ -155,9 +157,13 @@
         if (!ok) {
           // First-run setup: auth is on but no credentials exist yet.
           // Prompt the user to create the initial admin account instead
-          // of asking for credentials that don't exist.
+          // of asking for credentials that don't exist. If the host is
+          // in lockout (seed marker present, auth.json missing) show
+          // the recovery instructions instead -- the API would refuse
+          // a setup attempt anyway.
           if (authRequired && !hasPassword) {
-            showSetup();
+            if (lockedOut) showLockout();
+            else           showSetup();
           } else {
             showLogin();
           }
@@ -177,6 +183,7 @@
       authenticated = !!j.authenticated;
       if (typeof j.required === "boolean")     authRequired = j.required;
       if (typeof j.has_password === "boolean") hasPassword  = j.has_password;
+      if (typeof j.locked_out === "boolean")   lockedOut    = j.locked_out;
     } catch {
       authenticated = false;
     }
@@ -206,7 +213,9 @@
       dashboard: "Dashboard", sessions: "Sessions",
       files: "Files", stats: "Statistics", logs: "Logs",
     };
-    const authPwNote = authRequired
+    const authPwNote = lockedOut
+      ? '<span class="chip warn">admin auth is locked out &middot; auth.json missing on this host &middot; run <code>nishro_tftp.exe --reset-auth</code> on the console to recover</span>'
+      : authRequired
       ? (hasPassword
           ? '<span class="chip ok">admin login required &middot; credentials set</span>'
           : '<span class="chip warn">admin login required &middot; credentials not yet set (a setup prompt will appear on the next admin switch)</span>')
@@ -320,6 +329,7 @@
     $("changePwSection").style.display = "none";
     const setup = $("setupSection");
     if (setup) setup.style.display = "none";
+    const lock = $("lockoutSection"); if (lock) lock.style.display = "none";
     const title = $("loginTitle");
     if (title) title.textContent = "Admin login";
     $("loginUser").focus();
@@ -336,6 +346,7 @@
     $("loginSubmit").style.display = "none";
     $("loginCancel").style.display = "none";
     $("changePwSection").style.display = "none";
+    const lock = $("lockoutSection"); if (lock) lock.style.display = "none";
     const setup = $("setupSection");
     if (setup) {
       setup.style.display = "block";
@@ -346,6 +357,23 @@
     }
     const title = $("loginTitle");
     if (title) title.textContent = "Set initial admin credentials";
+  }
+
+  /** Lockout recovery prompt -- shown when the install seed marker
+      exists but auth.json is missing. The web cannot reseed; the
+      operator must run --reset-auth on the host. */
+  function showLockout() {
+    $("loginOverlay").classList.add("visible");
+    $("loginError").textContent = "";
+    $("loginUser").parentElement.style.display = "none";
+    $("loginPass").parentElement.style.display = "none";
+    $("loginSubmit").style.display = "none";
+    $("loginCancel").style.display = "none";
+    $("changePwSection").style.display = "none";
+    const setup = $("setupSection"); if (setup) setup.style.display = "none";
+    const lock  = $("lockoutSection"); if (lock) lock.style.display = "block";
+    const title = $("loginTitle");
+    if (title) title.textContent = "Admin auth locked out";
   }
 
   function hideLogin() {
@@ -378,9 +406,15 @@
       if (j.ok) {
         authenticated = true;
         hasPassword   = true;
+        lockedOut     = false;
         hideLogin();
         applyMode("admin");
         updateAuthUI();
+      } else if (r.status === 423 || j.locked_out) {
+        // Server reports lockout (seed marker present, auth.json
+        // missing) -- swap to the recovery instructions panel.
+        lockedOut = true;
+        showLockout();
       } else {
         $("loginError").textContent = j.error || "setup failed";
       }
@@ -438,6 +472,7 @@
     $("loginCancel").style.display = "none";
     const setup = $("setupSection");
     if (setup) setup.style.display = "none";
+    const lock = $("lockoutSection"); if (lock) lock.style.display = "none";
     $("cpOldPass").value = "";
     $("cpNewUser").value = "";
     $("cpNewPass").value = "";
@@ -536,6 +571,11 @@
     });
     const setupPass2 = $("setupPass2");
     if (setupPass2) setupPass2.addEventListener("keydown", (e) => { if (e.key === "Enter") doSetup(); });
+    const lockoutClose = $("lockoutClose");
+    if (lockoutClose) lockoutClose.addEventListener("click", () => {
+      $("lockoutSection").style.display = "none";
+      hideLogin();
+    });
 
     // Fetch central UI settings (visible_tabs) before picking the mode,
     // so the initial render already hides tabs the admin turned off.

@@ -94,6 +94,12 @@ c_core/*.exe
 *.msi
 *.exe.sig
 
+# Inno Setup -- compiled installers + bundled Npcap redistributable.
+# Operators drop the Npcap installer at installer\npcap.exe before
+# running build_installer.bat; we never want either in git.
+installer/Output/
+installer/npcap.exe
+
 # Coverage / profiling
 .coverage
 .coverage.*
